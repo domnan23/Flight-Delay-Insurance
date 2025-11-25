@@ -8,11 +8,13 @@
 (define-constant err-invalid-flight-status (err u106))
 (define-constant err-policy-not-active (err u107))
 (define-constant err-unauthorized (err u108))
+(define-constant err-contract-paused (err u109))
 
 (define-data-var next-policy-id uint u1)
 (define-data-var total-premiums uint u0)
 (define-data-var total-payouts uint u0)
 (define-data-var oracle-address principal tx-sender)
+(define-data-var is-paused bool false)
 
 (define-map policies uint {
     holder: principal,
@@ -62,6 +64,18 @@
     }
 )
 
+(define-read-only (get-paused)
+    (var-get is-paused)
+)
+
+(define-public (set-paused (paused bool))
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (var-set is-paused paused)
+        (ok paused)
+    )
+)
+
 (define-private (calculate-payout (delay-minutes uint) (coverage-amount uint))
     (if (>= delay-minutes u120)
         coverage-amount
@@ -78,6 +92,7 @@
         (premium (/ (* coverage-amount u10) u100))
         (expires-at (+ stacks-block-height u1440))
     )
+        (asserts! (not (var-get is-paused)) err-contract-paused)
         (asserts! (> coverage-amount u0) err-invalid-amount)
         (asserts! (> departure-date stacks-block-height) err-policy-expired)
         (try! (stx-transfer? premium tx-sender (as-contract tx-sender)))
@@ -121,6 +136,7 @@
         (existing-claim (get-policy-claim policy-id))
         (payout-amount (calculate-payout (get delay-minutes flight-data) (get coverage-amount policy-data)))
     )
+        (asserts! (not (var-get is-paused)) err-contract-paused)
         (asserts! (is-eq (get status policy-data) "active") err-policy-not-active)
         (asserts! (< stacks-block-height (get expires-at policy-data)) err-policy-expired)
         (asserts! (is-none existing-claim) err-claim-already-processed)
@@ -150,6 +166,7 @@
         (policy-data (unwrap! (get-policy policy-id) err-not-found))
         (refund-amount (/ (get premium-paid policy-data) u2))
     )
+        (asserts! (not (var-get is-paused)) err-contract-paused)
         (asserts! (is-eq tx-sender (get holder policy-data)) err-unauthorized)
         (asserts! (is-eq (get status policy-data) "active") err-policy-not-active)
         (asserts! (> (get departure-date policy-data) stacks-block-height) err-policy-expired)
@@ -175,6 +192,7 @@
 (define-public (withdraw-funds (amount uint))
     (begin
         (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (not (var-get is-paused)) err-contract-paused)
         (try! (as-contract (stx-transfer? amount tx-sender contract-owner)))
         (ok amount)
     )
